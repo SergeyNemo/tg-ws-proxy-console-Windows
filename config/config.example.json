@@ -1,0 +1,19 @@
+{
+  "port": 1080,
+  "host": "127.0.0.1",
+  "username": "username",
+  "password": "your_password_here",
+  "dc_ip": [
+    "2:149.154.167.220",
+    "4:149.154.167.220",
+    "203:149.154.167.220"
+  ],
+  "cfproxy_enabled": true,
+  "cfproxy_priority": true,
+  "cfproxy_auto_refresh": true,
+  "cfproxy_domains": [],
+  "cfproxy_sni": "auto",
+  "buf_kb": 256,
+  "pool_size": 4,
+  "verbose": false
+}

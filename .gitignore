@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Виртуальные окружения
+.venv/
+venv/
+
+# Сборка PyInstaller
+build/
+dist/
+*.spec.bak
+
+# Логи и рабочий конфиг
+logs/
+config/config.json
+
+# Служебные файлы ОС
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
