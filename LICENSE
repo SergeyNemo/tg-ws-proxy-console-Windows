@@ -20,3 +20,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+THIRD-PARTY COMPONENTS
+================================================================================
+
+1. tg-ws-proxy (SOCKS5 -> WebSocket proxy: proxy/, windows.py)
+   Copyright (c) 2026 Flowseal
+   License: MIT
+   https://github.com/Flowseal/tg-ws-proxy
+
+2. winws.exe (DPI desync engine: zapret/bin/winws.exe)
+   Copyright (c) 2016-2024 bol-van
+   License: MIT
+   https://github.com/bol-van/zapret
+
+3. zapret Windows build (configs, scripts, domain lists:
+   zapret/winws-core.bat, zapret/service.bat, zapret/lists/, zapret/utils/)
+   Copyright (c) 2026 Flowseal
+   License: MIT
+   https://github.com/Flowseal/zapret-discord-youtube
+
+4. WinDivert (zapret/bin/WinDivert.dll, zapret/bin/WinDivert64.sys)
+   Copyright (c) basil00
+   License: LGPL-3.0 or BSD (dual)
+   https://github.com/basil00/WinDivert
+
+5. cygwin1.dll (zapret/bin/cygwin1.dll)
+   Copyright (c) Red Hat, Inc. and others
+   License: LGPL-3.0
+   https://cygwin.com/
