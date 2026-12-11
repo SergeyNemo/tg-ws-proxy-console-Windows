@@ -140,6 +140,8 @@ _tcp_failures: Dict[Tuple[str, int], int] = {}
 _tcp_retry_after: Dict[Tuple[str, int], float] = {}
 TCP_BACKOFF_INITIAL = 2.0
 TCP_BACKOFF_MAX = 300.0
+TCP_CONNECT_TIMEOUT = 10.0
+HTTP_CONNECT_TIMEOUT = 2.0
 
 
 def _create_ssl_context(*, check_hostname: bool = True) -> ssl.SSLContext:
@@ -1101,8 +1103,10 @@ async def _tcp_fallback(reader, writer, dst, port, init, label,
     _tcp_connecting.add(key)
     try:
         try:
+            connect_timeout = (HTTP_CONNECT_TIMEOUT if port == 80
+                               else TCP_CONNECT_TIMEOUT)
             rr, rw = await asyncio.wait_for(
-                asyncio.open_connection(dst, port), timeout=10)
+                asyncio.open_connection(dst, port), timeout=connect_timeout)
             set_sock_opts(rw.transport, SOCKET_BUFFER_SIZE)
         except Exception as exc:
             failures = _tcp_failures.get(key, 0) + 1
