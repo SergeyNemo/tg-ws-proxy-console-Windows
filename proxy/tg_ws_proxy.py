@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import http.client
@@ -20,6 +21,10 @@ from urllib.request import HTTPSHandler, Request, build_opener
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 import certifi
+
+from .balancer import balancer
+from .h2_media import MediaH2Pool, bridge_media
+from .stats import stats as _stats
 
 
 DEFAULT_PORT      = 1080
@@ -96,6 +101,8 @@ _CF_SFX = ''.join(chr(c) for c in (46, 99, 111, 46, 117, 107))
 
 SOCKET_BUFFER_SIZE: int = DEFAULT_BUF_KB * 1024
 WS_POOL_SIZE: int = DEFAULT_POOL_SIZE
+H2_MEDIA_ENABLED: bool = True
+_h2_pool: Optional[MediaH2Pool] = None
 
 _cfproxy_refresh_stop: threading.Event = threading.Event()
 
@@ -161,33 +168,41 @@ def _create_ssl_context(*, check_hostname: bool = True) -> ssl.SSLContext:
 
 _ssl_ctx = _create_ssl_context()
 
-_GITHUB_IPS: Dict[str, str] = {
-    "release-assets.githubusercontent.com": "185.199.109.133",
-    "raw.githubusercontent.com": "185.199.109.133",
+_GITHUB_IPS: Dict[str, List[str]] = {
+    "release-assets.githubusercontent.com": [
+        "185.199.109.133", "185.199.108.133", "185.199.110.133",
+    ],
+    "raw.githubusercontent.com": [
+        "185.199.109.133", "185.199.108.133", "185.199.110.133",
+    ],
 }
 
 
 class _PinnedHTTPSHandler(HTTPSHandler):
+
     def https_open(self, req):
         host = req.host.split(":")[0]
-        pinned = _GITHUB_IPS.get(host)
-        if not pinned:
-            return super().https_open(req)
+        pinned_list = _GITHUB_IPS.get(host, [])
         context = _ssl_ctx
 
-        class _Conn(http.client.HTTPSConnection):
-            def connect(self):
-                self.sock = _socket.create_connection(
-                    (pinned, self.port or 443), self.timeout, self.source_address)
-                if self._tunnel_host:
-                    self._tunnel()
-                self.sock = context.wrap_socket(
-                    self.sock, server_hostname=self._tunnel_host or self.host)
+        for pinned in pinned_list:
+            class _Conn(http.client.HTTPSConnection):
+                def connect(self):
+                    self.sock = _socket.create_connection(
+                        (pinned, self.port or 443), self.timeout,
+                        self.source_address)
+                    if self._tunnel_host:
+                        self._tunnel()
+                    self.sock = context.wrap_socket(
+                        self.sock, server_hostname=self._tunnel_host or self.host)
 
-        try:
-            return self.do_open(_Conn, req, context=context)
-        except Exception:
-            return super().https_open(req)
+            try:
+                return self.do_open(_Conn, req, context=context)
+            except Exception as exc:
+                log.debug("Pinned GitHub IP %s failed: %s", pinned,
+                          _exc_text(exc))
+
+        return super().https_open(req)
 
 
 def _build_github_opener():
@@ -217,6 +232,7 @@ class DomainCensorFilter(logging.Filter):
         record.msg = self.domain_pattern.sub(self._censor_match, record.getMessage())
         record.args = ()
         return True
+
 
 
 class WsHandshakeError(Exception):
@@ -572,6 +588,7 @@ class RawWebSocket:
         return opcode, payload
 
 
+
 def _human_bytes(n: int) -> str:
     for unit in ('B', 'KB', 'MB', 'GB'):
         if abs(n) < 1024:
@@ -681,6 +698,20 @@ class _MsgSplitter:
         return parts
 
 
+class _MediaCtx:
+    __slots__ = ('clt_dec', 'clt_enc')
+
+    def __init__(self, init: bytes):
+        key = bytes(init[8:40])
+        iv = bytes(init[40:56])
+        cipher = Cipher(algorithms.AES(key), modes.CTR(iv))
+        self.clt_dec = cipher.encryptor()
+        self.clt_dec.update(b'\x00' * 64)
+        rev = bytes(init[8:56])[::-1]
+        cipher = Cipher(algorithms.AES(rev[:32]), modes.CTR(rev[32:]))
+        self.clt_enc = cipher.encryptor()
+
+
 def _ws_domains(dc: int, is_media) -> List[str]:
     if dc == 203:
         dc = 2
@@ -753,6 +784,7 @@ def _cleanup_expired_host_cooldowns():
     now = time.monotonic()
     for host in [h for h, until in _host_cooldown_until.items() if until <= now]:
         _host_cooldown_until.pop(host, None)
+
 
 
 class _WsPool:
@@ -913,38 +945,6 @@ def _cleanup_expired_cooldowns():
         _tcp_failures.pop(key, None)
 
 
-class Stats:
-    def __init__(self):
-        self.connections_total        = 0
-        self.connections_active       = 0
-        self.connections_ws           = 0
-        self.connections_cfproxy      = 0
-        self.connections_tcp_fallback = 0
-        self.connections_http_rejected = 0
-        self.connections_passthrough  = 0
-        self.ws_errors                = 0
-        self.pool_hits                = 0
-        self.pool_misses              = 0
-        self.bytes_up                 = 0
-        self.bytes_down               = 0
-
-    def summary(self) -> str:
-        pool_total = self.pool_hits + self.pool_misses
-        pool_s = (f"{self.pool_hits}/{pool_total}" if pool_total else "n/a")
-        return (f"total={self.connections_total} active={self.connections_active} "
-                f"ws={self.connections_ws} "
-                f"cf={self.connections_cfproxy} "
-                f"tcp_fb={self.connections_tcp_fallback} "
-                f"http_pt={self.connections_http_rejected} "
-                f"pass={self.connections_passthrough} "
-                f"err={self.ws_errors} "
-                f"pool={pool_s} "
-                f"up={_human_bytes(self.bytes_up)} "
-                f"down={_human_bytes(self.bytes_down)}")
-
-
-_stats = Stats()
-
 
 async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
                      dc=None, dst=None, port=None, is_media=False,
@@ -954,7 +954,7 @@ async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
 
     up_bytes   = down_bytes   = 0
     up_packets = down_packets = 0
-    start_time = asyncio.get_event_loop().time()
+    start_time = asyncio.get_running_loop().time()
 
     async def tcp_to_ws():
         nonlocal up_bytes, up_packets
@@ -1008,7 +1008,7 @@ async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
                 await t
             except BaseException:
                 pass
-        elapsed = asyncio.get_event_loop().time() - start_time
+        elapsed = asyncio.get_running_loop().time() - start_time
         log.info("[%s] %s (%s) WS session closed: "
                  "^%s (%d pkts) v%s (%d pkts) in %.1fs",
                  label, dc_tag, dst_tag,
@@ -1085,6 +1085,7 @@ async def _pipe(r, w):
             await w.wait_closed()
         except Exception:
             pass
+
 
 
 def _socks5_reply(status: int) -> bytes:
@@ -1202,7 +1203,7 @@ async def _handle_client(reader, writer):
         if SOCKS5_PASSWORD:
             writer.write(b'\x05\x02')
             await writer.drain()
-            
+
             if not await _socks5_authenticate(reader, writer, label):
                 writer.close()
                 return
@@ -1305,6 +1306,27 @@ async def _handle_client(reader, writer):
         now       = time.monotonic()
         media_tag = (" media" if is_media
                      else (" media?" if is_media is None else ""))
+
+        if (is_media and H2_MEDIA_ENABLED and _h2_pool is not None
+                and dc_key not in _ws_blacklist):
+            proto_tag = init[56:60]
+            if proto_tag in (b'\xef\xef\xef\xef', b'\xee\xee\xee\xee',
+                             b'\xdd\xdd\xdd\xdd'):
+                try:
+                    channel = await _h2_pool.open(dc, label)
+                except Exception as exc:
+                    channel = None
+                    log.debug("[%s] H2 open failed: %s", label, _exc_text(exc))
+                if channel is not None:
+                    _stats.connections_cfproxy += 1
+                    _stats.connections_h2 += 1
+                    try:
+                        await bridge_media(reader, writer, channel,
+                                           _MediaCtx(init), proto_tag)
+                    except Exception as exc:
+                        log.warning("[%s] DC%d%s H2 bridge error: %s",
+                                    label, dc, media_tag, _exc_text(exc))
+                    return
 
         if dc_key in _ws_blacklist:
             log.debug("[%s] DC%d%s WS blacklisted -> TCP %s:%d",
@@ -1517,6 +1539,7 @@ async def _wait_cfproxy_pool_ready(label: str) -> None:
         log.debug("[%s] CF pool still warming up, proceeding", label)
 
 
+
 async def _dc_direct_recheck_loop() -> None:
     if not _dc_direct_unavailable:
         return
@@ -1556,6 +1579,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
                host: str = '127.0.0.1'):
     global _dc_opt
     global CFPROXY_DOMAINS, CFPROXY_ACTIVE_DOMAIN, _cfproxy_pool_ready
+    global _h2_pool
     _dc_opt = dc_opt
 
     _ws_pool.reset()
@@ -1568,6 +1592,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
         CFPROXY_DOMAINS = list(CFPROXY_DOMAINS) or list(CFPROXY_DEFAULT_DOMAINS)
         if CFPROXY_DOMAINS:
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
+    _h2_pool = MediaH2Pool() if (H2_MEDIA_ENABLED and CFPROXY_ENABLED) else None
     _cfproxy_pool_ready = (
         asyncio.Event()
         if CFPROXY_ENABLED and not CFPROXY_CUSTOM_DOMAINS
@@ -1588,11 +1613,13 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
             log.warning("Initial CF proxy domain refresh failed: %s", exc)
         if CFPROXY_DOMAINS and not CFPROXY_ACTIVE_DOMAIN:
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
+        if CFPROXY_DOMAINS:
+            balancer.update_domains_list(list(CFPROXY_DOMAINS))
         start_cfproxy_domain_refresh(initial_fetch=False)
         _cfproxy_pool_ready.set()
 
     log.info("=" * 60)
-    log.info("  TG WS Proxy")
+    log.info("  Telegram WS Bridge Proxy")
     log.info("  Listening on   %s:%d", host, port)
     log.info("  Target DC IPs:")
     for dc in dc_opt.keys():
@@ -1608,6 +1635,8 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
                  CFPROXY_ACTIVE_DOMAIN or "-")
     log.info("  Socket buffer: %dKB | WS pool size: %d",
              SOCKET_BUFFER_SIZE // 1024, WS_POOL_SIZE)
+    if _h2_pool is not None:
+        log.info("  H2 media: enabled (multiplexed via CF)")
     log.info("=" * 60)
     log.info("  Configure Telegram Desktop:")
     if SOCKS5_AUTH_ENABLED:
@@ -1634,25 +1663,38 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
     asyncio.create_task(_dc_direct_recheck_loop())
     await _ws_pool.warmup(dc_opt)
 
+    watcher = None
     if stop_event:
-        async def wait_stop():
-            await stop_event.wait()
-            server.close()
-            me = asyncio.current_task()
-            for task in list(asyncio.all_tasks()):
-                if task is not me:
-                    task.cancel()
-            try:
-                await server.wait_closed()
-            except asyncio.CancelledError:
-                pass
-        asyncio.create_task(wait_stop())
+        watcher = asyncio.create_task(_shutdown_server(server, stop_event))
 
-    async with server:
-        try:
-            await server.serve_forever()
-        except asyncio.CancelledError:
-            pass
+    try:
+        async with server:
+            try:
+                await server.serve_forever()
+            except asyncio.CancelledError:
+                log.info("Server stopped")
+    finally:
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            try:
+                await watcher
+            except BaseException:
+                pass
+
+
+async def _shutdown_server(server: asyncio.AbstractServer,
+                           stop_event: "asyncio.Event") -> None:
+    await stop_event.wait()
+    log.info("Shutdown requested: closing listener")
+    server.close()
+    me = asyncio.current_task()
+    for task in list(asyncio.all_tasks()):
+        if task is not me:
+            task.cancel()
+    try:
+        await server.wait_closed()
+    except asyncio.CancelledError:
+        pass
 
 
 def parse_dc_ip_list(dc_ip_list: List[str]) -> Dict[int, List[str]]:
@@ -1660,13 +1702,13 @@ def parse_dc_ip_list(dc_ip_list: List[str]) -> Dict[int, List[str]]:
     for entry in dc_ip_list:
         if ':' not in entry:
             raise ValueError(
-                f"Invalid dc_ip format {entry!r}, expected DC:IP")
+                f"Invalid --dc-ip format {entry!r}, expected DC:IP")
         dc_s, ip_s = entry.split(':', 1)
         try:
             dc_n = int(dc_s)
             _socket.inet_aton(ip_s)
         except (ValueError, OSError):
-            raise ValueError(f"Invalid dc_ip {entry!r}") from None
+            raise ValueError(f"Invalid --dc-ip {entry!r}") from None
         if dc_n not in dc_opt:
             dc_opt[dc_n] = []
         if ip_s in dc_opt[dc_n]:
@@ -1677,3 +1719,78 @@ def parse_dc_ip_list(dc_ip_list: List[str]) -> Dict[int, List[str]]:
                         dc_n, ip_s)
         dc_opt[dc_n].append(ip_s)
     return dc_opt
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description='Telegram Desktop WebSocket Bridge Proxy')
+    ap.add_argument('--port', type=int, default=DEFAULT_PORT,
+                    help=f'Listen port (default {DEFAULT_PORT})')
+    ap.add_argument('--host', type=str, default='127.0.0.1',
+                    help='Listen host (default 127.0.0.1). '
+                         'WARNING: 0.0.0.0 exposes proxy to the whole network!')
+    ap.add_argument('--dc-ip', metavar='DC:IP', action='append',
+                    default=[
+                        "2:149.154.167.220",
+                        "4:149.154.167.92",
+                        "203:149.154.167.220"
+                    ],
+                    help='Target IP for DC, e.g. --dc-ip 2:149.154.167.220')
+    ap.add_argument('--buf-kb', type=int, default=DEFAULT_BUF_KB, metavar='KB',
+                    help=f'Socket send/recv buffer size in KB (default {DEFAULT_BUF_KB})')
+    ap.add_argument('--pool-size', type=int, default=DEFAULT_POOL_SIZE, metavar='N',
+                    help=f'WS connection pool size per DC (default {DEFAULT_POOL_SIZE}, min 0)')
+    ap.add_argument('-v', '--verbose', action='store_true',
+                    help='Debug logging')
+    ap.add_argument('--cfproxy-enable', action='store_true',
+                    help='Enable CF fallback (default domain pool if empty)')
+    ap.add_argument('--cfproxy-domain', action='append', default=[],
+                    help='CF proxy base domain (repeatable), e.g. example.com')
+    ap.add_argument('--cfproxy-priority', action='store_true',
+                    help='Try CF proxy before direct WS')
+    ap.add_argument('--no-cfproxy-auto-refresh', action='store_true',
+                    help='Disable hourly CF domain auto-refresh')
+    ap.add_argument('--cfproxy-sni', choices=('auto', 'apex', 'sub'),
+                    default='auto',
+                    help='SNI for CF connections: auto (domain, then apex '
+                         'fallback), apex (always apex, TLS still verified), '
+                         'sub (always kwsN.domain)')
+    args = ap.parse_args()
+
+    if args.host not in ('127.0.0.1', '::1', 'localhost'):
+        print(f"WARNING: Proxy will be accessible on {args.host} — "
+              "make sure this is intentional!", file=sys.stderr)
+
+    global CFPROXY_ENABLED, CFPROXY_PRIORITY, CFPROXY_DOMAINS
+    global CFPROXY_CUSTOM_DOMAINS, CFPROXY_AUTO_REFRESH, CFPROXY_SNI_MODE
+    global SOCKET_BUFFER_SIZE, WS_POOL_SIZE
+    CFPROXY_DOMAINS = [d.strip().lower() for d in args.cfproxy_domain
+                       if isinstance(d, str) and d.strip()]
+    CFPROXY_CUSTOM_DOMAINS = bool(CFPROXY_DOMAINS)
+    CFPROXY_PRIORITY = bool(args.cfproxy_priority)
+    CFPROXY_AUTO_REFRESH = not bool(args.no_cfproxy_auto_refresh)
+    CFPROXY_SNI_MODE = args.cfproxy_sni
+    CFPROXY_ENABLED = bool(args.cfproxy_enable or CFPROXY_DOMAINS)
+    SOCKET_BUFFER_SIZE = max(4, args.buf_kb) * 1024
+    WS_POOL_SIZE = max(0, args.pool_size)
+
+    try:
+        dc_opt = parse_dc_ip_list(args.dc_ip)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format='%(asctime)s  %(levelname)-5s  %(message)s',
+        datefmt='%H:%M:%S',
+    )
+
+    try:
+        asyncio.run(_run(args.port, dc_opt, host=args.host))
+    except KeyboardInterrupt:
+        log.info("Shutting down. Final stats: %s", _stats.summary())
+
+
+if __name__ == '__main__':
+    main()

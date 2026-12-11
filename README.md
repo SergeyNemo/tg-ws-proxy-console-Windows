@@ -31,7 +31,7 @@ copy config\config.example.json config\config.json
 
 ## Запуск
 
-Двойной щелчок по `start-proxy.bat`.
+Двойной щелчок по `start-proxy.bat`. (  _Так как используется zapret, должен заработать youtube_)
 
 Скрипт:
 

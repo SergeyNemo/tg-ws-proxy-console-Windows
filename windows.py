@@ -46,6 +46,7 @@ DEFAULT_CONFIG = {
     "cfproxy_auto_refresh": True,
     "cfproxy_domains": [],
     "cfproxy_sni": "auto",
+    "h2_media": True,
     "buf_kb": 256,
     "pool_size": 4,
     "verbose": False,
@@ -230,6 +231,7 @@ async def run_proxy(config: Dict[str, Any]) -> None:
     cfproxy_auto_refresh = bool(config.get("cfproxy_auto_refresh", True))
     cfproxy_domains = config.get("cfproxy_domains", [])
     cfproxy_sni = config.get("cfproxy_sni", "auto")
+    h2_media = bool(config.get("h2_media", True))
     buf_kb = config.get("buf_kb", 256)
     pool_size = config.get("pool_size", 4)
     verbose = config.get("verbose", False)
@@ -275,6 +277,7 @@ async def run_proxy(config: Dict[str, Any]) -> None:
     tg_ws_proxy.CFPROXY_CUSTOM_DOMAINS = bool(cfproxy_domains)
     tg_ws_proxy.CFPROXY_AUTO_REFRESH = bool(cfproxy_auto_refresh)
     tg_ws_proxy.CFPROXY_SNI_MODE = cfproxy_sni
+    tg_ws_proxy.H2_MEDIA_ENABLED = h2_media
     tg_ws_proxy.SOCKET_BUFFER_SIZE = max(4, int(buf_kb)) * 1024
     tg_ws_proxy.WS_POOL_SIZE = max(0, int(pool_size))
 

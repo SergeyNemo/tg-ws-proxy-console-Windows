@@ -13,6 +13,7 @@
   "cfproxy_auto_refresh": true,
   "cfproxy_domains": [],
   "cfproxy_sni": "auto",
+  "h2_media": true,
   "buf_kb": 256,
   "pool_size": 4,
   "verbose": false

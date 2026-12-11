@@ -1,2 +1,4 @@
 certifi==2025.6.15
 cryptography==46.0.5
+httpx[http2]==0.28.1
+h2==4.3.0
