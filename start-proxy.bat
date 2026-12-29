@@ -26,12 +26,12 @@ if errorlevel 1 (
 
 set "ZPID="
 
-if not exist "zapret\bin\winws.exe" (
+if not exist "zapret\bin\winws2.exe" (
     echo [!] zapret not found - starting proxy without it
     goto :run_proxy
 )
 
-tasklist /FI "IMAGENAME eq winws.exe" /NH 2>nul | find /I "winws.exe" >nul
+tasklist /FI "IMAGENAME eq winws2.exe" /NH 2>nul | find /I "winws2.exe" >nul
 if not errorlevel 1 (
     echo [i] zapret already running - leaving it as is
     goto :run_proxy
@@ -43,7 +43,7 @@ start "" /b /d "%~dp0zapret" cmd /c "winws-core.bat > ..\logs\zapret.log 2>&1"
 
 for /l %%i in (1,1,20) do (
     if not defined ZPID (
-        for /f "tokens=2" %%p in ('tasklist /FI "IMAGENAME eq winws.exe" /NH 2^>nul ^| find /I "winws.exe"') do set "ZPID=%%p"
+        for /f "tokens=2" %%p in ('tasklist /FI "IMAGENAME eq winws2.exe" /NH 2^>nul ^| find /I "winws2.exe"') do set "ZPID=%%p"
         if not defined ZPID ping -n 2 127.0.0.1 >nul
     )
 )

@@ -1,11 +1,9 @@
-# -*- mode: python ; coding: utf-8 -*-
-
 import os
 import sys
 
 from PyInstaller.utils.hooks import collect_data_files
 
-_CFG = os.path.join(SPECPATH, 'config', 'config.json')  # noqa: F821
+_CFG = os.path.join(SPECPATH, 'config', 'config.json')
 if not os.path.exists(_CFG):
     print('config/config.json not found; copy config/config.example.json first')
     sys.exit(1)

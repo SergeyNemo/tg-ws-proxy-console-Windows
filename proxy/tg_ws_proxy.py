@@ -24,7 +24,8 @@ import certifi
 
 from .balancer import balancer
 from .h2_media import MediaH2Pool, bridge_media
-from .stats import stats as _stats
+from .stats import human_bytes, stats as _stats
+from .utils import PROTO_TAG_ABRIDGED, PROTO_TAG_SECURE
 
 
 DEFAULT_PORT      = 1080
@@ -80,7 +81,6 @@ _active_connections: int = 0
 
 SOCKS5_USERNAME: str = ""
 SOCKS5_PASSWORD: str = ""
-SOCKS5_AUTH_ENABLED: bool = False
 
 CFPROXY_ENABLED: bool = False
 CFPROXY_PRIORITY: bool = False
@@ -349,8 +349,10 @@ def refresh_cfproxy_domains() -> None:
         if not CFPROXY_DOMAINS:
             CFPROXY_DOMAINS = list(CFPROXY_DEFAULT_DOMAINS)
 
-    if CFPROXY_DOMAINS and not CFPROXY_ACTIVE_DOMAIN:
-        CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
+    if CFPROXY_DOMAINS:
+        balancer.update_domains_list(list(CFPROXY_DOMAINS))
+        if not CFPROXY_ACTIVE_DOMAIN:
+            CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
 
 
 def stop_cfproxy_domain_refresh() -> None:
@@ -393,7 +395,6 @@ def set_sock_opts(transport, buffer_size: int) -> None:
 
 class RawWebSocket:
 
-    OP_CONTINUATION = 0x0
     OP_TEXT         = 0x1
     OP_BINARY       = 0x2
     OP_CLOSE        = 0x8
@@ -535,7 +536,6 @@ class RawWebSocket:
             pass
         try:
             self.writer.close()
-            await self.writer.wait_closed()
         except Exception:
             pass
 
@@ -587,14 +587,6 @@ class RawWebSocket:
         payload = await self.reader.readexactly(length)
         return opcode, payload
 
-
-
-def _human_bytes(n: int) -> str:
-    for unit in ('B', 'KB', 'MB', 'GB'):
-        if abs(n) < 1024:
-            return f"{n:.1f}{unit}"
-        n /= 1024
-    return f"{n:.1f}TB"
 
 
 def _exc_text(exc: BaseException) -> str:
@@ -837,6 +829,7 @@ class _WsPool:
 
     async def _refill(self, key, target_ip, domains):
         dc = key[0]
+        tasks = []
         try:
             bucket = self._idle.setdefault(key, deque())
             needed = WS_POOL_SIZE - len(bucket)
@@ -875,6 +868,11 @@ class _WsPool:
             log.info("WS pool refill failed for DC%d%s, retry in %.0fs",
                      key[0], 'm' if key[1] else '', delay)
         finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
             self._refilling.discard(key)
 
     @staticmethod
@@ -1012,8 +1010,8 @@ async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
         log.info("[%s] %s (%s) WS session closed: "
                  "^%s (%d pkts) v%s (%d pkts) in %.1fs",
                  label, dc_tag, dst_tag,
-                 _human_bytes(up_bytes),   up_packets,
-                 _human_bytes(down_bytes), down_packets,
+                 human_bytes(up_bytes),   up_packets,
+                 human_bytes(down_bytes), down_packets,
                  elapsed)
         try:
             await ws.close()
@@ -1135,24 +1133,24 @@ async def _tcp_fallback(reader, writer, dst, port, init, label,
 async def _socks5_authenticate(reader, writer, label: str) -> bool:
     if not SOCKS5_PASSWORD:
         return True
-    
+
     try:
         auth_hdr = await asyncio.wait_for(reader.readexactly(2), timeout=5)
         auth_ver = auth_hdr[0]
         ulen = auth_hdr[1]
-        
+
         if auth_ver != 1:
             log.warning("[%s] invalid auth version: %d", label, auth_ver)
             return False
-        
+
         username = await asyncio.wait_for(reader.readexactly(ulen), timeout=5)
         username = username.decode('utf-8', errors='ignore')
-        
+
         plen_byte = await asyncio.wait_for(reader.readexactly(1), timeout=5)
         plen = plen_byte[0]
         password = await asyncio.wait_for(reader.readexactly(plen), timeout=5)
         password = password.decode('utf-8', errors='ignore')
-        
+
         if username == SOCKS5_USERNAME and password == SOCKS5_PASSWORD:
             writer.write(b'\x01\x00')
             await writer.drain()
@@ -1163,7 +1161,7 @@ async def _socks5_authenticate(reader, writer, label: str) -> bool:
             await writer.drain()
             log.warning("[%s] SOCKS5 auth failed for user '%s'", label, username)
             return False
-    
+
     except (asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
         log.warning("[%s] SOCKS5 auth read failed: %s", label, _exc_text(e))
         return False
@@ -1199,7 +1197,7 @@ async def _handle_client(reader, writer):
             return
         nmethods = hdr[1]
         await reader.readexactly(nmethods)
-        
+
         if SOCKS5_PASSWORD:
             writer.write(b'\x05\x02')
             await writer.drain()
@@ -1291,7 +1289,7 @@ async def _handle_client(reader, writer):
         dc, is_media = _dc_from_init(init)
         init_patched = False
         if dc is None and dst in _IP_TO_DC:
-            dc, is_media = _IP_TO_DC.get(dst)
+            dc, is_media = _IP_TO_DC[dst]
             if dc in _dc_opt:
                 init = _patch_init_dc(init, dc if is_media else -dc)
                 init_patched = True
@@ -1310,8 +1308,8 @@ async def _handle_client(reader, writer):
         if (is_media and H2_MEDIA_ENABLED and _h2_pool is not None
                 and dc_key not in _ws_blacklist):
             proto_tag = init[56:60]
-            if proto_tag in (b'\xef\xef\xef\xef', b'\xee\xee\xee\xee',
-                             b'\xdd\xdd\xdd\xdd'):
+            if proto_tag in (PROTO_TAG_ABRIDGED, b'\xee\xee\xee\xee',
+                             PROTO_TAG_SECURE):
                 try:
                     channel = await _h2_pool.open(dc, label)
                 except Exception as exc:
@@ -1494,7 +1492,7 @@ async def _handle_client(reader, writer):
         _stats.connections_ws += 1
         if ws_is_cfproxy:
             _stats.connections_cfproxy += 1
-        elif targets:
+        elif targets and not _dc_direct_disabled(dc):
             _ws_pool._schedule_refill((dc, pool_media), targets[0], domains)
         splitter = None
         if init_patched:
@@ -1575,7 +1573,6 @@ async def _dc_direct_recheck_loop() -> None:
 
 
 async def _run(port: int, dc_opt: Dict[int, List[str]],
-               stop_event: Optional[asyncio.Event] = None,
                host: str = '127.0.0.1'):
     global _dc_opt
     global CFPROXY_DOMAINS, CFPROXY_ACTIVE_DOMAIN, _cfproxy_pool_ready
@@ -1591,6 +1588,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
     if CFPROXY_ENABLED:
         CFPROXY_DOMAINS = list(CFPROXY_DOMAINS) or list(CFPROXY_DEFAULT_DOMAINS)
         if CFPROXY_DOMAINS:
+            balancer.update_domains_list(list(CFPROXY_DOMAINS))
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
     _h2_pool = MediaH2Pool() if (H2_MEDIA_ENABLED and CFPROXY_ENABLED) else None
     _cfproxy_pool_ready = (
@@ -1613,8 +1611,6 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
             log.warning("Initial CF proxy domain refresh failed: %s", exc)
         if CFPROXY_DOMAINS and not CFPROXY_ACTIVE_DOMAIN:
             CFPROXY_ACTIVE_DOMAIN = random.choice(CFPROXY_DOMAINS)
-        if CFPROXY_DOMAINS:
-            balancer.update_domains_list(list(CFPROXY_DOMAINS))
         start_cfproxy_domain_refresh(initial_fetch=False)
         _cfproxy_pool_ready.set()
 
@@ -1639,7 +1635,7 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
         log.info("  H2 media: enabled (multiplexed via CF)")
     log.info("=" * 60)
     log.info("  Configure Telegram Desktop:")
-    if SOCKS5_AUTH_ENABLED:
+    if SOCKS5_PASSWORD:
         user = SOCKS5_USERNAME or "user"
         log.info("    SOCKS5 proxy -> %s:%d  (user/pass enabled, user=%s)",
                  host, port, user)
@@ -1663,10 +1659,6 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
     asyncio.create_task(_dc_direct_recheck_loop())
     await _ws_pool.warmup(dc_opt)
 
-    watcher = None
-    if stop_event:
-        watcher = asyncio.create_task(_shutdown_server(server, stop_event))
-
     try:
         async with server:
             try:
@@ -1674,27 +1666,8 @@ async def _run(port: int, dc_opt: Dict[int, List[str]],
             except asyncio.CancelledError:
                 log.info("Server stopped")
     finally:
-        if watcher is not None and not watcher.done():
-            watcher.cancel()
-            try:
-                await watcher
-            except BaseException:
-                pass
-
-
-async def _shutdown_server(server: asyncio.AbstractServer,
-                           stop_event: "asyncio.Event") -> None:
-    await stop_event.wait()
-    log.info("Shutdown requested: closing listener")
-    server.close()
-    me = asyncio.current_task()
-    for task in list(asyncio.all_tasks()):
-        if task is not me:
-            task.cancel()
-    try:
-        await server.wait_closed()
-    except asyncio.CancelledError:
-        pass
+        if _h2_pool is not None:
+            await _h2_pool.close()
 
 
 def parse_dc_ip_list(dc_ip_list: List[str]) -> Dict[int, List[str]]:

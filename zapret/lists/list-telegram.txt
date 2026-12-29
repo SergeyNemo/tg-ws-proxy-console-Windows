@@ -31,3 +31,4 @@ sadnews.co.uk
 onedaychamp.co.uk
 stopblocking.co.uk
 nothingthere.co.uk
+api.telegram.org

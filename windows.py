@@ -26,7 +26,8 @@ LOGS_DIR = APP_DIR / "logs"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_FILE = LOGS_DIR / "proxy.log"
 ZAPRET_DIR = APP_DIR / "zapret"
-ZAPRET_BIN = ZAPRET_DIR / "bin" / "winws.exe"
+ZAPRET_BIN = ZAPRET_DIR / "bin" / "winws2.exe"
+WINWS_IMAGE = "winws2.exe"
 ZAPRET_LOG = LOGS_DIR / "zapret.log"
 
 SAFE_HOSTS = {'127.0.0.1', '::1', 'localhost'}
@@ -60,6 +61,7 @@ def setup_logging(verbose: bool = False) -> None:
         fmt='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
+    censor = DomainCensorFilter()
 
     proxy_logger = logging.getLogger('tg-ws-proxy')
     proxy_logger.setLevel(logging.DEBUG if verbose else logging.INFO)
@@ -69,7 +71,7 @@ def setup_logging(verbose: bool = False) -> None:
 
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(log_format)
-    console_handler.addFilter(DomainCensorFilter())
+    console_handler.addFilter(censor)
     proxy_logger.addHandler(console_handler)
 
     file_handler = logging.handlers.RotatingFileHandler(
@@ -79,7 +81,7 @@ def setup_logging(verbose: bool = False) -> None:
         encoding='utf-8',
     )
     file_handler.setFormatter(log_format)
-    file_handler.addFilter(DomainCensorFilter())
+    file_handler.addFilter(censor)
     proxy_logger.addHandler(file_handler)
 
     root_logger = logging.getLogger()
@@ -88,7 +90,7 @@ def setup_logging(verbose: bool = False) -> None:
         root_logger.removeHandler(handler)
     root_console = logging.StreamHandler(sys.stderr)
     root_console.setFormatter(log_format)
-    root_console.addFilter(DomainCensorFilter())
+    root_console.addFilter(censor)
     root_logger.addHandler(root_console)
 
 
@@ -155,7 +157,7 @@ def _relaunch_as_admin() -> None:
 def _winws_pid() -> Optional[int]:
     try:
         out = subprocess.run(
-            ['tasklist', '/FI', 'IMAGENAME eq winws.exe', '/NH', '/FO', 'CSV'],
+            ['tasklist', '/FI', f'IMAGENAME eq {WINWS_IMAGE}', '/NH', '/FO', 'CSV'],
             capture_output=True, text=True, timeout=10,
             creationflags=subprocess.CREATE_NO_WINDOW,
         ).stdout
@@ -166,7 +168,7 @@ def _winws_pid() -> Optional[int]:
         if not line.startswith('"'):
             continue
         parts = [p.strip('"') for p in line.split('","')]
-        if parts and parts[0].lower() == 'winws.exe' and len(parts) >= 2:
+        if parts and parts[0].lower() == WINWS_IMAGE and len(parts) >= 2:
             try:
                 return int(parts[1])
             except ValueError:
@@ -186,7 +188,7 @@ def start_zapret() -> Optional[int]:
     print("[+] starting zapret...")
     try:
         with open(ZAPRET_LOG, 'wb') as logf:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 ['cmd', '/c', 'winws-core.bat'],
                 cwd=str(ZAPRET_DIR),
                 stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -200,6 +202,8 @@ def start_zapret() -> Optional[int]:
         if pid is not None:
             print(f"[+] zapret started (PID {pid})")
             return pid
+        if proc.poll() is not None:
+            break
         time.sleep(1)
     print("[!] zapret did not start - continuing without it")
     print("    see logs\\zapret.log")
@@ -242,10 +246,10 @@ async def run_proxy(config: Dict[str, Any]) -> None:
     if not isinstance(cfproxy_domains, list):
         log.error("Invalid config: 'cfproxy_domains' must be a list")
         sys.exit(1)
-    if not isinstance(buf_kb, int):
+    if not isinstance(buf_kb, int) or isinstance(buf_kb, bool):
         log.error("Invalid config: 'buf_kb' must be an integer")
         sys.exit(1)
-    if not isinstance(pool_size, int):
+    if not isinstance(pool_size, int) or isinstance(pool_size, bool):
         log.error("Invalid config: 'pool_size' must be an integer")
         sys.exit(1)
     cfproxy_domains = [d.strip().lower() for d in cfproxy_domains
@@ -270,7 +274,6 @@ async def run_proxy(config: Dict[str, Any]) -> None:
 
     tg_ws_proxy.SOCKS5_USERNAME = username
     tg_ws_proxy.SOCKS5_PASSWORD = password
-    tg_ws_proxy.SOCKS5_AUTH_ENABLED = bool(password)
     tg_ws_proxy.CFPROXY_ENABLED = bool(cfproxy_enabled)
     tg_ws_proxy.CFPROXY_PRIORITY = bool(cfproxy_priority)
     tg_ws_proxy.CFPROXY_DOMAINS = cfproxy_domains
@@ -296,7 +299,7 @@ async def run_proxy(config: Dict[str, Any]) -> None:
 
         log.info("Proxy is running. Press Ctrl+C to stop.\n")
 
-        await tg_ws_proxy._run(port, dc_opt, stop_event=None, host=host)
+        await tg_ws_proxy._run(port, dc_opt, host=host)
 
     except KeyboardInterrupt:
         log.info("\nShutting down...")

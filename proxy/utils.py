@@ -1,5 +1,4 @@
-import re
-from typing import Dict, List
+from typing import Dict
 
 import certifi
 import ssl
@@ -8,7 +7,6 @@ import os
 
 
 PROTO_TAG_ABRIDGED = b'\xef\xef\xef\xef'
-PROTO_TAG_INTERMEDIATE = b'\xee\xee\xee\xee'
 PROTO_TAG_SECURE = b'\xdd\xdd\xdd\xdd'
 
 DC_DEFAULT_IPS: Dict[int, str] = {

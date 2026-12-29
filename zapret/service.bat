@@ -1,6 +1,7 @@
 @echo off
 set "LOCAL_VERSION=2.0.0"
 
+:: External commands
 if "%~1"=="status_zapret" (
     call :test_service zapret soft
     call :tcp_enable
@@ -54,6 +55,8 @@ if "%1"=="admin" (
     exit
 )
 
+
+:: MENU ================================
 setlocal EnableDelayedExpansion
 title ZAPRET SERVICE MANAGER v!LOCAL_VERSION!
 :menu
@@ -121,6 +124,8 @@ if "%menu_choice%"=="13" goto run_tests
 if "%menu_choice%"=="0" exit /b
 goto menu
 
+
+:: LOAD USER LISTS =====================
 :load_user_lists
 set "LISTS_PATH=%~dp0lists\"
 
@@ -137,11 +142,15 @@ if not exist "%LISTS_PATH%list-exclude-user.txt" (
 
 exit /b
 
+
+:: TCP ENABLE ==========================
 :tcp_enable
 chcp 437 > nul
 netsh interface tcp show global | findstr /i "timestamps" | findstr /i "enabled" > nul || netsh interface tcp set global timestamps=enabled > nul 2>&1
 exit /b
 
+
+:: STATUS ==============================
 :service_status
 cls
 chcp 437 > nul
@@ -193,6 +202,8 @@ if "%ServiceStatus%"=="RUNNING" (
 
 exit /b
 
+
+:: REMOVE ==============================
 :service_remove
 cls
 chcp 65001 > nul
@@ -226,14 +237,18 @@ sc delete "WinDivert14" >nul 2>&1
 pause
 goto menu
 
+
+:: INSTALL =============================
 :service_install
 cls
 chcp 437 > nul
 
+:: Main
 cd /d "%~dp0"
 set "BIN_PATH=%~dp0bin\"
 set "LISTS_PATH=%~dp0lists\"
 
+:: Searching for .bat files in current folder, except files that start with "service"
 echo Pick one of the options:
 set "count=0"
 for /f "delims=" %%F in ('powershell -NoProfile -Command "Get-ChildItem -LiteralPath '.' -Filter '*.bat' | Where-Object { $_.Name -notlike 'service*' } | Sort-Object { [Regex]::Replace($_.Name, '(\d+)', { $args[0].Value.PadLeft(8, '0') }) } | ForEach-Object { $_.Name }"') do (
@@ -246,6 +261,7 @@ echo   0. Back
 
 echo.
 
+:: Choosing file
 set "choice="
 set /p "choice=Select option (0-!count!, default: 0): "
 if "!choice!"=="" (
@@ -263,6 +279,7 @@ if not defined selectedFile (
     goto menu
 )
 
+:: Parsing args
 call :youtube_ws_status
 set "args=--chdir"
 set "capture=0"
@@ -306,6 +323,7 @@ if not !capture!==2 (
 )
 set "ARGS=!args:%QUOTE%=\%QUOTE%!"
 
+:: Creating service with parsed args
 call :tcp_enable
 
 echo Final args: !ARGS!
@@ -324,16 +342,21 @@ reg add "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtub
 pause
 goto menu
 
+
+:: CHECK UPDATES =======================
 :service_check_updates
 chcp 437 > nul
 cls
 
+:: Set current version and URLs
 set "GITHUB_VERSION_URL=https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/.service/version.txt"
 set "GITHUB_RELEASE_URL=https://github.com/Flowseal/zapret-discord-youtube/releases/tag/"
 set "GITHUB_DOWNLOAD_URL=https://github.com/Flowseal/zapret-discord-youtube/releases/latest"
 
+:: Get the latest version from GitHub
 for /f "delims=" %%A in ('powershell -NoProfile -Command "(Invoke-WebRequest -Uri \"%GITHUB_VERSION_URL%\" -Headers @{\"Cache-Control\"=\"no-cache\"} -UseBasicParsing -TimeoutSec 5).Content.Trim()" 2^>nul') do set "GITHUB_VERSION=%%A"
 
+:: Error handling
 if not defined GITHUB_VERSION (
     echo Warning: failed to fetch the latest version. This warning does not affect the operation of zapret
     timeout /T 9
@@ -341,6 +364,7 @@ if not defined GITHUB_VERSION (
     goto menu
 )
 
+:: Version comparison
 if "%LOCAL_VERSION%"=="%GITHUB_VERSION%" (
     echo Latest version installed: %LOCAL_VERSION%
     
@@ -355,17 +379,23 @@ echo Release page: %GITHUB_RELEASE_URL%%GITHUB_VERSION%
 echo Opening the download page...
 start "" "%GITHUB_DOWNLOAD_URL%"
 
+
 if "%1"=="soft" exit 
 pause
 goto menu
 
+
+
+:: DIAGNOSTICS =========================
 :service_diagnostics
 chcp 437 > nul
 cls
 
+:: Zapret path
 call :PrintGreen "Zapret is installed in: '%~dp0'"
 echo:
 
+:: Base Filtering Engine
 sc query BFE | findstr /I "RUNNING" > nul
 if !errorlevel!==0 (
     call :PrintGreen "Base Filtering Engine check passed"
@@ -374,6 +404,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: Proxy check
 set "proxyEnabled=0"
 set "proxyServer="
 
@@ -393,6 +424,7 @@ if !proxyEnabled!==1 (
 )
 echo:
 
+:: TCP timestamps check
 netsh interface tcp show global | findstr /i "timestamps" | findstr /i "enabled" > nul
 if !errorlevel!==0 (
     call :PrintGreen "TCP timestamps check passed"
@@ -407,6 +439,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: AdguardSvc.exe
 tasklist /FI "IMAGENAME eq AdguardSvc.exe" | find /I "AdguardSvc.exe" > nul
 if !errorlevel!==0 (
     call :PrintRed "[X] Adguard process found. Adguard may cause problems with Discord"
@@ -416,6 +449,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: Killer
 sc query | findstr /I "Killer" > nul
 if !errorlevel!==0 (
     call :PrintRed "[X] Killer services found. Killer conflicts with zapret"
@@ -425,6 +459,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: Intel Connectivity Network Service
 sc query | findstr /I "Intel" | findstr /I "Connectivity" | findstr /I "Network" > nul
 if !errorlevel!==0 (
     call :PrintRed "[X] Intel Connectivity Network Service found. It conflicts with zapret"
@@ -434,6 +469,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: Check Point
 set "checkpointFound=0"
 sc query | findstr /I "TracSrvWrapper" > nul
 if !errorlevel!==0 (
@@ -453,6 +489,7 @@ if !checkpointFound!==1 (
 )
 echo:
 
+:: SmartByte
 sc query | findstr /I "SmartByte" > nul
 if !errorlevel!==0 (
     call :PrintRed "[X] SmartByte services found. SmartByte conflicts with zapret"
@@ -462,6 +499,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: Cyrillic path
 powershell -NoProfile -Command "if ('%~dp0' -match '[\u0430-\u044F\u0410-\u042F\u0451\u0401]') { exit 0 } else { exit 1 }"
 if !errorlevel!==0 (
     call :PrintYellow "[?] The path where Zapret is installed contains Cyrillic characters"
@@ -471,6 +509,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: OneDrive
 if defined OneDrive (
     echo %~dp0\ | findstr /I /C:"%OneDrive%\\" > nul
     if !errorlevel!==0 (
@@ -484,12 +523,14 @@ if defined OneDrive (
 )
 echo:
 
+:: WinDivert64.sys file
 set "BIN_PATH=%~dp0bin\"
 if not exist "%BIN_PATH%\*.sys" (
     call :PrintRed "WinDivert64.sys file NOT found."
     echo:
 )
 
+:: VPN
 set "VPN_SERVICES="
 sc query | findstr /I "VPN HappService" > nul
 if !errorlevel!==0 (
@@ -507,6 +548,7 @@ if !errorlevel!==0 (
 )
 echo:
 
+:: DNS
 set "dohfound=0"
 for /f "delims=" %%a in ('powershell -NoProfile -Command "Get-ChildItem -Recurse -Path 'HKLM:System\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\' | Get-ItemProperty | Where-Object { $_.DohFlags -gt 0 } | Measure-Object | Select-Object -ExpandProperty Count"') do (
     if %%a gtr 0 (
@@ -521,6 +563,7 @@ if !dohfound!==0 (
 )
 echo:
 
+:: Hosts file check
 set "hostsFile=%SystemRoot%\System32\drivers\etc\hosts"
 if exist "%hostsFile%" (
     set "yt_found=0"
@@ -531,6 +574,7 @@ if exist "%hostsFile%" (
     )
 )
 
+:: WinDivert conflict
 tasklist /FI "IMAGENAME eq winws2.exe" | find /I "winws2.exe" > nul
 set "winws_running=!errorlevel!"
 
@@ -585,6 +629,7 @@ if !winws_running! neq 0 if !windivert_running!==0 (
     echo:
 )
 
+:: Conflicting bypasses
 set "conflicting_services=GoodbyeDPI discordfix_zapret winws1 winws2"
 set "found_any_conflict=0"
 set "found_conflicts="
@@ -630,6 +675,7 @@ if !found_any_conflict!==1 (
     echo:
 )
 
+:: Discord cache clearing
 set "CHOICE="
 set /p "CHOICE=Do you want to clear the Discord cache (Stable, PTB, Canary, Development)? (Y/N) (default: Y) "
 if "!CHOICE!"=="" set "CHOICE=Y"
@@ -661,6 +707,8 @@ echo:
 pause
 goto menu
 
+
+:: GAME SWITCH ========================
 :game_switch_status
 chcp 437 > nul
 
@@ -713,6 +761,7 @@ if /i "%GameFilterMode%"=="all" (
 )
 exit /b
 
+
 :game_switch
 chcp 437 > nul
 cls
@@ -758,6 +807,7 @@ call :PrintYellow "Restart the zapret to apply the changes"
 pause
 goto game_switch
 
+
 :change_game_filter_range
 set "GameFilterRangeInput="
 
@@ -779,6 +829,7 @@ if /i "%~1"=="all" (
 )
 exit /b
 
+
 :validate_game_filter_range
 set "ValidatedGameFilterRange="
 setlocal EnableDelayedExpansion
@@ -791,6 +842,7 @@ for %%A in ("!GameFilterRangeToValidate:,=" "!") do (
 )
 endlocal & set "ValidatedGameFilterRange=%GameFilterRangeToValidate%"
 exit /b
+
 
 :gf_validate_item
 set "GameFilterRangeItemValid="
@@ -814,6 +866,7 @@ if !GameFilterRangeStartNumber! gtr !GameFilterRangeEndNumber! exit /b
 endlocal & set "GameFilterRangeItemValid=1"
 exit /b
 
+
 :save_game_filter_settings
 >"%gameFlagFile%" (
     echo mode=%GameFilterMode%
@@ -822,6 +875,8 @@ exit /b
 )
 exit /b
 
+
+:: YOUTUBE WS ===========================
 :youtube_ws_status
 set "YoutubeWSFile=%~dp0utils\youtube_ws.enabled"
 set "YoutubeWSRequestedMode="
@@ -833,6 +888,7 @@ set "YoutubeWSProfile="
 for /f "tokens=2 delims==" %%A in ('findstr /i /r /x /c:"mode=[a-z][a-z0-9-]*" "%YoutubeWSFile%" 2^>nul') do set "YoutubeWSRequestedMode=%%A"
 if not exist "%YoutubeWSFile%" set "YoutubeWSRequestedMode=ws-disorder"
 
+:: Mode name, ClientHello actions, optional global argument.
 call :youtube_ws_mode disabled
 call :youtube_ws_mode ws-fake "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero" "--blob=gz:0x00000000"
 call :youtube_ws_mode ws-disorder "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero"
@@ -841,10 +897,12 @@ call :youtube_ws_mode ws-disorder2 "--lua-desync=multidisorder:pos=1,sld+2,midsl
 if not exist "%YoutubeWSFile%" call :save_youtube_ws_settings
 if /i "%YoutubeWSMode%"=="disabled" exit /b 0
 
+:: Both launch paths resolve these Lua files from bin.
 set "YoutubeWSOptions=--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"..\lua\wssize-compensate.lua" --lua-init=@"..\lua\wssize-retry.lua""
 if defined YoutubeWSExtra set "YoutubeWSOptions=%YoutubeWSOptions% %YoutubeWSExtra%"
 set "YoutubeWSProfile=--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello %YoutubeWSActions% --new"
 exit /b 0
+
 
 :youtube_ws_mode
 set /a YoutubeWSModeCount+=1
@@ -857,6 +915,7 @@ set "YoutubeWSMode=%~1"
 set "YoutubeWSActions=%~2"
 set "YoutubeWSExtra=%~3"
 exit /b 0
+
 
 :youtube_ws_switch
 cls
@@ -880,10 +939,13 @@ if errorlevel 1 (
 pause
 goto menu
 
+
 :save_youtube_ws_settings
 > "%YoutubeWSFile%" (echo mode=%YoutubeWSMode%) || exit /b 1
 exit /b 0
 
+
+:: CHECK UPDATES SWITCH =================
 :check_updates_switch_status
 chcp 437 > nul
 
@@ -895,6 +957,7 @@ if exist "%checkUpdatesFlag%" (
     set "CheckUpdatesStatus=disabled"
 )
 exit /b
+
 
 :check_updates_switch
 chcp 437 > nul
@@ -911,6 +974,8 @@ if not exist "%checkUpdatesFlag%" (
 pause
 goto menu
 
+
+:: REPLACE ACTIVE FAKES =================
 :replace_active_fakes
 chcp 437 > nul
 cls
@@ -1022,6 +1087,8 @@ pause
 cls
 goto replace_active_fakes_prompt
 
+
+:: IPSET SWITCH =======================
 :ipset_switch_status
 chcp 437 > nul
 
@@ -1039,6 +1106,7 @@ if !lineCount!==0 (
     )
 )
 exit /b
+
 
 :ipset_switch
 chcp 437 > nul
@@ -1065,6 +1133,7 @@ if "%IPsetStatus%"=="loaded" (
     echo Switching to any mode...
     
     >"%listFile%" (
+        rem Creating empty file
     )
     
 ) else if "%IPsetStatus%"=="any" (
@@ -1084,6 +1153,8 @@ if "%IPsetStatus%"=="loaded" (
 pause
 goto menu
 
+
+:: IPSET UPDATE =======================
 :ipset_update
 chcp 437 > nul
 cls
@@ -1120,6 +1191,8 @@ echo Finished
 pause
 goto menu
 
+
+:: HOSTS UPDATE =======================
 :hosts_update
 chcp 437 > nul
 cls
@@ -1187,10 +1260,13 @@ echo:
 pause
 goto menu
 
+
+:: RUN TESTS =============================
 :run_tests
 chcp 437 >nul
 cls
 
+:: Require PowerShell 3.0+
 powershell -NoProfile -Command "if ($PSVersionTable -and $PSVersionTable.PSVersion -and $PSVersionTable.PSVersion.Major -ge 3) { exit 0 } else { exit 1 }" >nul 2>&1
 if %errorLevel% neq 0 (
     echo PowerShell 3.0 or newer is required.
@@ -1206,10 +1282,15 @@ start "" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0utils\test za
 pause
 goto menu
 
+
+:: Get strategy name
 :get_strategy_name
 set "CurrentStrategy="
 for /f "tokens=2*" %%A in ('reg query "HKLM\System\CurrentControlSet\Services\zapret" /v zapret-discord-youtube 2^>nul') do set "CurrentStrategy=Strategy: %%B"
 exit /b
+
+
+:: Utility functions
 
 :clear_discord_cache
 setlocal EnableDelayedExpansion

@@ -10,10 +10,9 @@ from typing import Dict, Optional
 import httpx
 
 from .balancer import balancer
-from .cf_websocket import cf_tls_in_cooldown
 from .h2_transport import H2Transport
 from .stats import stats
-from .utils import DC_DEFAULT_IPS, PROTO_TAG_ABRIDGED, PROTO_TAG_SECURE
+from .utils import PROTO_TAG_ABRIDGED, PROTO_TAG_SECURE
 
 log = logging.getLogger('tg-ws-proxy')
 
@@ -26,6 +25,7 @@ DOMAIN_COOLDOWN = 30.0
 REQUEST_TIMEOUT = 65.0
 SETUP_TIMEOUT = 8.0
 SLOW_RESPONSE_SECONDS = 3.0
+_H2_DCS = frozenset({2, 4, 203})
 
 
 class _NativeDeliveryError(ConnectionError):
@@ -91,13 +91,11 @@ class _HttpChannel:
         self.lane, self.channel_id, self.label = lane, channel_id, label
         self.closed = False
         self.transport_error: Optional[int] = None
-        self.pending: Dict[asyncio.Task, int] = {}
-        self.pending_bytes = 0
+        self.pending: set = set()
         self.reply_bytes = 0
         self.queue: asyncio.Queue = asyncio.Queue()
         self.requests = self.up = self.down = 0
         self.started = time.monotonic()
-        self.last_progress = self.started
         self.close_lock = asyncio.Lock()
         self.send_lock = asyncio.Lock()
         self.close_done = False
@@ -115,12 +113,11 @@ class _HttpChannel:
         self.queue.put_nowait(error)
 
     async def _run_request(self, body: bytes) -> None:
-        task = asyncio.current_task()
-        if not self.closed:
-            await self.lane._reserve(len(body))
+        reserved = False
         try:
-            reply = await self.lane._post(body)
-            self.last_progress = time.monotonic()
+            await self.lane._reserve(len(body))
+            reserved = True
+            reply = await self.lane._post(body) if not self.closed else None
             if reply and not self.closed:
                 if self.reply_bytes + len(reply) > MAX_LANE_REPLY_BYTES:
                     raise BufferError('H2 client response queue exceeded bound')
@@ -146,18 +143,19 @@ class _HttpChannel:
                               self.label, self.channel_id)
             self._fail(exc)
         finally:
-            await self.lane._release(len(body))
+            if reserved:
+                await self.lane._release(len(body))
 
     async def send(self, body: bytes) -> None:
         async with self.send_lock:
             if self.closed:
                 raise ConnectionError('H2 channel closed')
-            self.pending_bytes += len(body)
             self.requests += 1
             self.up += len(body)
             stats.bytes_up += len(body)
             task = asyncio.create_task(self._run_request(body))
-            self.pending[task] = len(body)
+            self.pending.add(task)
+            task.add_done_callback(self.pending.discard)
 
     async def receive(self) -> bytes:
         value = await self.queue.get()
@@ -190,7 +188,6 @@ class _HttpLane:
         self.failed_until = 0.0
         self.closed = False
         self.tcp_connections = self.requests = self.responses = self.errors = 0
-        self.max_headers_seconds = self.max_body_seconds = 0.0
         self.inflight = self.queued_bytes = 0
         self.reply_buffer_bytes = 0
         self.capacity = asyncio.Condition()
@@ -256,8 +253,6 @@ class _HttpLane:
                          'accept-encoding': 'identity'},
                 extensions={'trace': self._trace}) as response:
                 headers_at = time.monotonic()
-                self.max_headers_seconds = max(self.max_headers_seconds,
-                                               headers_at - started)
                 if response.http_version != 'HTTP/2':
                     raise ValueError('CF /api downgraded to ' + response.http_version)
                 if response.status_code in (403, 404, 429, 444):
@@ -285,8 +280,6 @@ class _HttpLane:
                         raise _MTProtoTransportError(code, 'HTTP 200 payload')
                 self.responses += 1
                 finished = time.monotonic()
-                self.max_body_seconds = max(self.max_body_seconds,
-                                            finished - headers_at)
                 if finished - started >= SLOW_RESPONSE_SECONDS:
                     log.debug('H2 SLOW lane=%d request=%d bytes=%d headers_ms=%.0f '
                               'body_ms=%.0f', self.lane_id, self.requests,
@@ -345,14 +338,13 @@ class MediaH2Pool:
     async def _open(self, dc: int, label: str) -> Optional[_HttpChannel]:
         if self.closed:
             raise ConnectionError('H2 pool closed')
-        if dc not in DC_DEFAULT_IPS:
+        if dc not in _H2_DCS:
             log.warning('[%s] H2 unsupported DC%d -> existing WS route',
                         label, dc)
             return None
+        ws_dc = 2 if dc == 203 else dc
         for base_domain in balancer.get_domains_for_dc(dc):
-            if cf_tls_in_cooldown(base_domain):
-                continue
-            host = 'kws%d.%s' % (dc, base_domain)
+            host = 'kws%d.%s' % (ws_dc, base_domain)
             async with self.locks.setdefault(host, asyncio.Lock()):
                 if self.closed:
                     raise ConnectionError('H2 pool closed')
@@ -372,7 +364,7 @@ class MediaH2Pool:
                                     label, lane.lane_id, host, type(exc).__name__, exc)
                         await lane.close()
                         continue
-                    except asyncio.CancelledError:
+                    except BaseException:
                         await lane.close()
                         raise
                     if self.closed:
@@ -420,7 +412,6 @@ async def bridge_media(reader, writer, channel: _HttpChannel, ctx, tag: bytes) -
             await write_native(_encode_reply(body, tag))
             channel.down += len(body)
             stats.bytes_down += len(body)
-            channel.last_progress = time.monotonic()
 
     tasks = [asyncio.create_task(upload()), asyncio.create_task(download())]
     try:

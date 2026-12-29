@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-def _human_bytes(n: int) -> str:
+def human_bytes(n: int) -> str:
     for unit in ('B', 'KB', 'MB', 'GB'):
         if abs(n) < 1024:
             return f"{n:.1f}{unit}"
@@ -43,8 +43,8 @@ class Stats:
                 f"pass={self.connections_passthrough} "
                 f"err={self.ws_errors} "
                 f"pool={pool_s} "
-                f"up={_human_bytes(self.bytes_up)} "
-                f"down={_human_bytes(self.bytes_down)}")
+                f"up={human_bytes(self.bytes_up)} "
+                f"down={human_bytes(self.bytes_down)}")
 
 
 stats = Stats()

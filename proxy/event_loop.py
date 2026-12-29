@@ -67,7 +67,7 @@ class _SelfPipeGuard:
             return
         log.debug('Windows event loop wakeup socket lost (%s); recreated',
                   reason)
-        self.read_self_pipe()
+        loop.call_soon(self.read_self_pipe)
 
 
 def install_self_pipe_guard(loop):
